@@ -349,15 +349,6 @@ Run the cells from top to bottom. Change `weight_kg` and `height_m` in the run c
 - `llm.invoke()` returns a message object, not plain text. The text is in `.content`.
 - With **Ollama**, I can run an open model locally for free, with no API key to manage or leak.
 
----
-
-## 8. Next Steps
-
-- [x] Add an LLM node (a short health tip based on the BMI category)
-- [ ] Build a **parallel** workflow
-- [ ] Build a **conditional** workflow with `add_conditional_edges`
-- [ ] Build an **iterative** (looping) workflow
-- [ ] Build a simple **chatbot** with a `messages` state and memory (checkpointer)
 
 ---
 
