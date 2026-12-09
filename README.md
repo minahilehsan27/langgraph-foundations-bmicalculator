@@ -7,7 +7,7 @@ This repository is my hands-on practice while learning **LangGraph**. Before wri
 - LangGraph's building blocks: **state**, **nodes**, **edges** and how data (messages) moves between them
 - The kinds of **workflows** you can build in LangGraph
 
-To practice these ideas, I built a small **sequential workflow** that calculates a person's **BMI** (Body Mass Index) and labels it with a category.
+To practice these ideas, I built a small **sequential workflow** that calculates a person's **BMI** (Body Mass Index), labels it with a category, and then asks a local **LLM** (running on **Ollama**) for a short health tip based on that category.
 
 ---
 
@@ -167,7 +167,7 @@ This is LangGraph's form of **message passing**: data flows from node to node as
 
 | Workflow | How it works | Example |
 |---|---|---|
-| **Sequential** | Nodes run one after another in a fixed order. | *This project:* calculate BMI → label BMI |
+| **Sequential** | Nodes run one after another in a fixed order. | *This project:* calculate BMI → label BMI → LLM health tip |
 | **Parallel** | Several nodes run at the same time from one point, then their results are combined. | Score an essay on grammar, clarity and depth at once |
 | **Conditional (branching)** | A conditional edge picks one path based on the state. | Positive review → thank-you reply; negative review → escalate |
 | **Iterative (looping)** | An edge points back to an earlier node until a condition is met. | Generate a post → evaluate it → improve it → repeat until approved |
@@ -182,15 +182,18 @@ I started with the simplest one: **sequential**.
 
 ## 5. My Project: BMI Sequential Workflow
 
-**File:** [`myvenv/bmi_workflow.ipynb`](myvenv/bmi_workflow.ipynb)
+**File:** [`bmi_workflow.ipynb`](bmi_workflow.ipynb)
 
 ### Goal
 
 Given a person's **weight (kg)** and **height (m)**:
-1. calculate their **BMI**, then
-2. assign a **category** (under weight / normal / overweight / obese).
+1. calculate their **BMI**,
+2. assign a **category** (under weight / normal / overweight / obese), then
+3. ask an **LLM** for a short **health tip** for that category.
 
-No LLM is used. The goal was to understand how LangGraph's state, nodes and edges work, without the extra complexity of a model.
+I first built steps 1 and 2 with plain Python only, to understand how state, nodes and edges work without the extra complexity of a model. Then I added step 3 as an **LLM node**, to see that an LLM call is just another node that reads from and writes to the state.
+
+The LLM is **Qwen 3.5 (4B)**, running locally through **[Ollama](https://ollama.com)** and called with LangChain's `ChatOllama`. Because the model runs on my own machine, no API key is needed.
 
 ### The graph
 
@@ -198,7 +201,8 @@ No LLM is used. The goal was to understand how LangGraph's state, nodes and edge
 flowchart TD
     S([START]) --> A[Calculate BMI]
     A --> B[Label BMI]
-    B --> E([END])
+    B --> C[Health TIP<br/>LLM node]
+    C --> E([END])
 ```
 
 ### Step by step: what I did
@@ -207,10 +211,21 @@ flowchart TD
 
 ```python
 from langgraph.graph import StateGraph, START, END
+from langchain_ollama import ChatOllama
 from typing import TypedDict
 ```
 
-**Step 2: Define the state.** All data the workflow will carry:
+**Step 2: Set up the LLM.** Connect to the model served by Ollama on my machine:
+
+```python
+llm = ChatOllama(
+    model="qwen3.5:4b",
+    base_url="http://localhost:11434",  # default Ollama address
+    temperature=0                       # same input, (almost) same answer
+)
+```
+
+**Step 3: Define the state.** All data the workflow will carry, including the new `health_tip` field that the LLM node fills in:
 
 ```python
 class BMIState(TypedDict):
@@ -218,9 +233,10 @@ class BMIState(TypedDict):
     height_m: float
     bmi: float
     category: str
+    health_tip: str
 ```
 
-**Step 3: Write the nodes** (plain Python functions)
+**Step 4: Write the nodes**
 
 - `bmi_calculate`: reads `weight_kg` and `height_m`, computes `BMI = weight / height²`, rounds it to 2 decimals and stores it in `bmi`.
 - `label_bmi`: reads `bmi` and stores a category in `category`:
@@ -232,35 +248,50 @@ class BMIState(TypedDict):
 | 25.5 to below 30 | OverWeight |
 | 30 or above | Obese |
 
-**Step 4: Build the graph**
+- `llm_health_tip`: reads `category`, builds a prompt, sends it to the LLM and stores the reply text in `health_tip`:
 
 ```python
-graph = StateGraph(BMIState)                 # create a graph that uses BMIState
+def llm_health_tip(state: BMIState) -> BMIState:
+    category = state['category']
+    prompt = f"Provide a short health tip based on the BMI Category {category}"
+    tip = llm.invoke(prompt)          # returns an AIMessage
+    state['health_tip'] = tip.content # .content holds the text of the reply
+    return state
+```
+
+**Step 5: Build the graph**
+
+```python
+graph = StateGraph(BMIState)                    # create a graph that uses BMIState
 
 graph.add_node('Calculate BMI', bmi_calculate)  # add nodes
 graph.add_node('Label BMI', label_bmi)
+graph.add_node('Health TIP', llm_health_tip)
 
 graph.add_edge(START, 'Calculate BMI')          # connect them in order
 graph.add_edge('Calculate BMI', 'Label BMI')
-graph.add_edge('Label BMI', END)
+graph.add_edge('Label BMI', 'Health TIP')
+graph.add_edge('Health TIP', END)
 
-workflow = graph.compile()                    # check structure, get runnable graph
+workflow = graph.compile()                      # check structure, get runnable graph
 ```
 
-**Step 5: Run it**
+**Step 6: Run it**
 
 ```python
 initial_state = {'weight_kg': 80, 'height_m': 1.73}
 output_state = workflow.invoke(initial_state)
+print(output_state['health_tip'])
 ```
 
-Expected final state:
+Final state (the tip's exact wording depends on the model):
 
 ```python
-{'weight_kg': 80, 'height_m': 1.73, 'bmi': 26.73, 'category': 'OverWeight'}
+{'weight_kg': 80, 'height_m': 1.73, 'bmi': 26.73, 'category': 'OverWeight',
+ 'health_tip': 'Focus on small, sustainable habits like increasing daily activity and choosing nutrient-dense foods. ...'}
 ```
 
-**Step 6: Visualize the graph**
+**Step 7: Visualize the graph**
 
 ```python
 from IPython.display import Image
@@ -273,10 +304,18 @@ This draws the graph so you can check that the nodes and edges are connected as 
 
 ## 6. How to Run
 
+**Prerequisite:** install [Ollama](https://ollama.com/download) and download the model used in the notebook:
+
+```bash
+ollama pull qwen3.5:4b
+```
+
+Ollama must be running in the background (it listens on `http://localhost:11434`) while you run the notebook. You can use another model you have pulled by changing `model=` in the LLM cell.
+
 ```bash
 # 1. Clone the repository
-git clone <your-repo-url>
-cd <repo-folder>
+git clone https://github.com/minahilehsan27/langgraph-foundations.git
+cd langgraph-foundations
 
 # 2. Create and activate a virtual environment
 python -m venv myvenv
@@ -289,7 +328,7 @@ source myvenv/bin/activate
 pip install -r requirements.txt
 
 # 4. Open the notebook
-jupyter notebook myvenv/bmi_workflow.ipynb
+jupyter notebook bmi_workflow.ipynb
 ```
 
 Run the cells from top to bottom. Change `weight_kg` and `height_m` in the run cell to try other values.
@@ -306,12 +345,15 @@ Run the cells from top to bottom. Change `weight_kg` and `height_m` in the run c
 - Nodes **communicate only through the state**, and a node has to **return** its update for it to take effect.
 - `compile()` validates the graph, and `invoke()` runs it.
 - Drawing the graph with `draw_mermaid_png()` is a quick way to catch wiring mistakes.
+- An **LLM call is just another node**: it reads what it needs from the state (`category`), calls the model, and writes the answer back to the state (`health_tip`). The rest of the graph doesn't change.
+- `llm.invoke()` returns a message object, not plain text. The text is in `.content`.
+- With **Ollama**, I can run an open model locally for free, with no API key to manage or leak.
 
 ---
 
 ## 8. Next Steps
 
-- [ ] Add an LLM node (e.g. a short health tip based on the BMI category)
+- [x] Add an LLM node (a short health tip based on the BMI category)
 - [ ] Build a **parallel** workflow
 - [ ] Build a **conditional** workflow with `add_conditional_edges`
 - [ ] Build an **iterative** (looping) workflow
