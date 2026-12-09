@@ -1,0 +1,16 @@
+# Virtual environment (keep only the notebook that lives inside it)
+myvenv/*
+!myvenv/bmi_workflow.ipynb
+
+# Python / Jupyter
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Environment variables / secrets
+.env
+
+# Editor / OS
+.vscode/
+.DS_Store
+Thumbs.db
